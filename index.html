@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Itinerary HTML Generator</title>
+    <link rel="stylesheet" href="style.css">
+
+    <script src="chrono.js"></script>
+</head>
+
+<body>
+
+    <h2 class="header-title">Itinerary HTML Automator</h2>
+
+    <div class="app-wrapper">
+        <div class="panel">
+            <label for="rawInput">PASTE RAW ITINERARY TEXT HERE</label>
+            <textarea id="rawInput" placeholder="Paste your itinerary here..."></textarea>
+
+            <div class="controls">
+                <div>
+                    <label for="formatSelect">SELECT TEMPLATE FORMAT</label>
+                    <select id="formatSelect">
+                        <option value="india_srilanka">India & Sri Lanka Format</option>
+                        <option value="rest_of_world">Rest of the World Format</option>
+                        <option value="cruise">Cruise Format</option>
+                    </select>
+                </div>
+                <button class="generate-btn" onclick="processItinerary()">Generate HTML</button>
+            </div>
+        </div>
+
+        <div class="panel">
+            <div class="output-header">
+                <label for="htmlOutput" style="margin: 0;">GENERATED HTML CODE</label>
+                <button class="copy-btn" onclick="copyToClipboard(this)">Copy Code</button>
+            </div>
+            <pre id="htmlOutput">Your generated HTML code will appear here...</pre>
+        </div>
+    </div>
+
+    <script src="india_srilanka_format.js"></script>
+    <script src="rest_of_world_format.js"></script>
+    <script src="cruise_format.js"></script>
+
+    <script>
+        function processItinerary() {
+            try {
+                const rawText = document.getElementById('rawInput').value;
+                const format = document.getElementById('formatSelect').value;
+
+                if (!rawText.trim()) {
+                    alert("Please paste some itinerary text first!");
+                    return;
+                }
+
+                // 1. SMART PRE-PROCESSING: Find any "Day" pattern or date pattern
+                const dayPattern = /Days?\s*\d+(?:\s*(?:[-–—/]|to|and|&|thru|through)\s*(?:Days?\s*)?\d+)?/i.source;
+                const rangeSep = /(?:\s*(?:[-–—/]|to|and|&|thru|through)\s*)/.source;
+                const ord = /(?:st|nd|rd|th)?/.source;
+                const monthName = /(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*/i.source;
+                const weekday = /(?:[a-z]+,?\s*)?/i.source;
+                
+                const dMmY = weekday + `\\d{1,2}` + ord + `(?:` + rangeSep + `\\d{1,2}` + ord + `)?\\s*` + monthName + `(?:\\s*\\d{2,4})?`;
+                const MmDY = weekday + monthName + `\\s*\\d{1,2}` + ord + `(?:` + rangeSep + `\\d{1,2}` + ord + `)?(?:,?\\s*\\d{2,4})?`;
+                const numDate = `(?:\\d{1,2}[./-]\\d{1,2}[./-]\\d{2,4}|\\d{4}[./-]\\d{1,2}[./-]\\d{1,2})`;
+                
+                const singleDate = `(?:${dayPattern}|${dMmY}|${MmDY}|${numDate})`;
+                const dayMarkerPattern = new RegExp(`^${singleDate}(?:${rangeSep}${singleDate})*|${singleDate}(?:${rangeSep}${singleDate})*$`, 'gi');
+                
+                let processedItinerary = [];
+                let currentItem = null;
+
+                // Pre-process raw text to add newlines before day markers if they are inline
+                let splitRegex = new RegExp(`([a-zA-Z\\.,;>\\)])\\s+(${singleDate}(?:\\s*:|\\s+-|\\s+–|\\b))`, 'gi');
+                let preprocessedText = rawText.replace(splitRegex, '$1\n$2');
+
+                // Split text by lines and process
+                const lines = preprocessedText.split('\n');
+
+                lines.forEach(line => {
+                    let cleanLine = line.trim();
+
+                    if (!cleanLine) {
+                        if (currentItem) {
+                            currentItem.description += "\n";
+                        }
+                        return;
+                    }
+
+                    dayMarkerPattern.lastIndex = 0; // Reset lastIndex because of 'g' flag
+
+                    // Check if this line is a "Marker" (a Day or Date header)
+                    if (dayMarkerPattern.test(cleanLine)) {
+                        if (currentItem) processedItinerary.push(currentItem);
+
+                        // Parse date if possible
+                        // Normalize en-dashes to hyphens so chrono can parse ranges correctly
+                        let chronoLine = cleanLine.replace(/–/g, '-');
+                        let parsed = chrono.parse(chronoLine);
+                        let dateObj = parsed.length > 0 ? parsed[0].start.date() : new Date();
+
+                        // Extract header by removing date markers and leading/trailing delimiters
+                        let extractedHeader = cleanLine.replace(dayMarkerPattern, '').trim();
+                        extractedHeader = extractedHeader.replace(/^[:\-–|/\s]+|[:\-–|/\s]+$/g, '').trim();
+
+                        // Extract the exact date strings that were matched
+                        let rawDateMatch = cleanLine.match(dayMarkerPattern);
+                        let rawDateText = rawDateMatch ? rawDateMatch.join(' – ') : "";
+
+                        // Parse Day Ranges and calculate start/end days
+                        let startDayMatch = cleanLine.match(/Day\s*(\d+)/i);
+                        let rangeMatch = cleanLine.match(/Day\s*(\d+)\s*(?:-|to|–)\s*(\d+)/i);
+
+                        let startD = 0;
+                        let endD = null;
+                        let isR = false;
+
+                        if (rangeMatch) {
+                            startD = parseInt(rangeMatch[1], 10);
+                            endD = parseInt(rangeMatch[2], 10);
+                            isR = true;
+                        } else if (startDayMatch) {
+                            startD = parseInt(startDayMatch[1], 10);
+                        } else {
+                            // Auto-increment from previous item if no "Day X" is found
+                            if (processedItinerary.length > 0) {
+                                let prev = processedItinerary[processedItinerary.length - 1];
+                                startD = (prev.isRange && prev.endDay) ? prev.endDay + 1 : prev.startDay + 1;
+                            } else {
+                                startD = 1;
+                            }
+                        }
+
+                        // If Chrono parsed a date range successfully and no explicit Day range was found
+                        if (!rangeMatch && !startDayMatch && parsed.length > 0 && parsed[0].end) {
+                            let startDate = parsed[0].start.date();
+                            let endDate = parsed[0].end.date();
+                            let diffDays = Math.round(Math.abs(endDate - startDate) / (1000 * 60 * 60 * 24));
+                            if (diffDays > 0) {
+                                isR = true;
+                                endD = startD + diffDays;
+                            }
+                        }
+
+                        // Mathematical fallback for ranges like "12-13 June"
+                        if (!isR && !rangeMatch && !startDayMatch) {
+                            let dateRangeMatch = cleanLine.match(/\b(\d{1,2})\s*[-–]\s*(\d{1,2})\b/);
+                            if (dateRangeMatch) {
+                                let d1 = parseInt(dateRangeMatch[1], 10);
+                                let d2 = parseInt(dateRangeMatch[2], 10);
+                                if (d2 > d1) {
+                                    isR = true;
+                                    endD = startD + (d2 - d1);
+                                }
+                            }
+                        }
+
+                        let extractedDescription = "";
+
+                        // Smart Header/Description Split for single-line pasting
+                        if (extractedHeader.length > 50) {
+                            // Try to split by Title Case (Header) vs Sentence Case (Description)
+                            let caseMatch = extractedHeader.match(/^([A-Z][A-Za-z\s&,–-]{2,60}?)\s+([A-Z][a-z]{2,}.*)$/);
+                            if (caseMatch) {
+                                extractedHeader = caseMatch[1].trim();
+                                extractedDescription = caseMatch[2].trim();
+                            } else {
+                                // Fallback: split at first period if it's reasonably short
+                                let periodMatch = extractedHeader.match(/^(.{5,60}\.)\s+(.+)$/);
+                                if (periodMatch) {
+                                    extractedHeader = periodMatch[1].trim();
+                                    extractedDescription = periodMatch[2].trim();
+                                }
+                            }
+                        }
+
+                        currentItem = {
+                            header: extractedHeader,
+                            rawDate: rawDateText,
+                            startDay: startD,
+                            endDay: endD,
+                            isRange: isR,
+                            date: dateObj,
+                            description: extractedDescription ? extractedDescription : ""
+                        };
+                    } else if (currentItem) {
+                        let prevLine = "";
+                        let lastNewline = currentItem.description.lastIndexOf('\n');
+                        if (lastNewline !== -1) {
+                            prevLine = currentItem.description.substring(lastNewline + 1).trim();
+                        } else {
+                            prevLine = currentItem.description.trim();
+                        }
+                        
+                        let isBullet = /^[-*•\u2022\u25E6\u2023]/.test(cleanLine) || /^\d+\.\s/.test(cleanLine);
+                        let startsWithLower = /^[a-z]/.test(cleanLine);
+                        let prevEndsWithPunct = /[.:!?;]$/.test(prevLine);
+                        let prevIsLong = prevLine.length > 50;
+                        let hasKeyword = /^(Overnight|Highlights|Today's experiences|Tai Chi Session|Flight|Includes|Note):?/i.test(cleanLine);
+
+                        let shouldJoin = false;
+                        if (currentItem.description && !currentItem.description.endsWith('\n')) {
+                            if (isBullet || hasKeyword) {
+                                shouldJoin = false;
+                            } else if (startsWithLower) {
+                                shouldJoin = true; // Definitely a wrapped sentence
+                            } else if (!prevEndsWithPunct && prevIsLong) {
+                                shouldJoin = true; // Wrapped sentence before a proper noun
+                            } else {
+                                shouldJoin = false; // Intentional newline (list item, paragraph break)
+                            }
+                        }
+
+                        if (currentItem.description && !currentItem.description.endsWith('\n')) {
+                            if (shouldJoin) {
+                                currentItem.description += " ";
+                            } else {
+                                currentItem.description += "\n";
+                            }
+                        }
+                        currentItem.description += cleanLine;
+                    }
+                });
+                if (currentItem) processedItinerary.push(currentItem);
+
+                // Clean up duplicate <br> and newlines
+                processedItinerary.forEach(item => {
+                    if (item.description) {
+                        // Convert any sequence of <br> or newlines into a single <br>
+                        item.description = item.description.replace(/(?:<br\s*\/?>|\n|\r)+/gi, '<br>');
+                        // Remove leading and trailing <br> tags
+                        item.description = item.description.replace(/^(?:<br\s*\/?>\s*)+|(?:<br\s*\/?>\s*)+$/gi, '').trim();
+                    }
+                });
+
+                // 2. GENERATE HTML
+                let finalHTML = '';
+                if (format === 'india_srilanka') {
+                    if (typeof generateIndiaSriLankaHTML === "function") {
+                        finalHTML = generateIndiaSriLankaHTML(processedItinerary);
+                    } else {
+                        finalHTML = "ERROR: india_srilanka_format.js not loaded.";
+                    }
+                } else if (format === 'rest_of_world') {
+                    if (typeof generateRestOfWorldHTML === "function") {
+                        finalHTML = generateRestOfWorldHTML(processedItinerary);
+                    } else {
+                        finalHTML = "ERROR: rest_of_world_format.js not loaded.";
+                    }
+                } else if (format === 'cruise') {
+                    if (typeof generateCruiseHTML === "function") {
+                        finalHTML = generateCruiseHTML(processedItinerary);
+                    } else {
+                        finalHTML = "ERROR: cruise_format.js not loaded.";
+                    }
+                } else {
+                    finalHTML = "Template format not supported yet.";
+                }
+
+                document.getElementById('htmlOutput').textContent = finalHTML;
+
+            } catch (error) {
+                document.getElementById('htmlOutput').textContent = "SYSTEM CRASH:\n" + error.message;
+            }
+        }
+
+        function copyToClipboard(btn) {
+            const outputText = document.getElementById('htmlOutput').textContent;
+            navigator.clipboard.writeText(outputText);
+
+            // Show short text notification on the button
+            const originalText = btn.textContent;
+            btn.textContent = "Copied!";
+            setTimeout(() => {
+                btn.textContent = originalText;
+            }, 500);
+        }
+    </script>
+
+</body>
+
+</html>
